@@ -1,0 +1,128 @@
+
+name: NetBird PKG_HASH Calculator
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "NetBird version"
+        required: true
+        default: "0.85.2"
+        type: string
+
+      expected_sha1:
+        description: "Expected SHA1 (optional)"
+        required: false
+        default: "4e4ed365f7691babb7a44d5d5be85a70784ea8a9"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  calculate:
+    name: Calculate source archive hash
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download NetBird source
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version: $VERSION"
+            exit 1
+          fi
+
+          URL="https://codeload.github.com/netbirdio/netbird/tar.gz/v${VERSION}"
+
+          echo "Version: $VERSION"
+          echo "URL: $URL"
+
+          curl -fL --retry 5 --retry-delay 3 \
+            "$URL" -o netbird.tar.gz
+
+          test -s netbird.tar.gz
+
+          echo "Downloaded successfully."
+          ls -lh netbird.tar.gz
+
+      - name: Calculate SHA256 and SHA1
+        id: hash
+        shell: bash
+        env:
+          EXPECTED_SHA1: ${{ inputs.expected_sha1 }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          SHA256=$(sha256sum netbird.tar.gz | awk '{print $1}')
+          SHA1=$(sha1sum netbird.tar.gz | awk '{print $1}')
+
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "sha1=$SHA1" >> "$GITHUB_OUTPUT"
+
+          echo "========== NetBird Hash =========="
+          echo "Version: $VERSION"
+          echo "SHA256: $SHA256"
+          echo "SHA1:   $SHA1"
+
+          cat > result.txt <<EOF
+          NetBird Version: $VERSION
+          Source URL: https://codeload.github.com/netbirdio/netbird/tar.gz/v${VERSION}
+
+          PKG_HASH: $SHA256
+
+          SHA1: $SHA1
+          Expected SHA1: ${EXPECTED_SHA1:-Not provided}
+          EOF
+
+          if [[ -n "$EXPECTED_SHA1" ]]; then
+            if [[ ! "$EXPECTED_SHA1" =~ ^[a-fA-F0-9]{40}$ ]]; then
+              echo "Invalid expected SHA1 format."
+              exit 1
+            fi
+
+            if [[ "${SHA1,,}" == "${EXPECTED_SHA1,,}" ]]; then
+              echo "SHA1_MATCH=true" >> "$GITHUB_OUTPUT"
+              echo "SHA1 verification: PASSED"
+            else
+              echo "SHA1_MATCH=false" >> "$GITHUB_OUTPUT"
+              echo "::error::SHA1 mismatch! Source archive may be different."
+              exit 1
+            fi
+          fi
+
+      - name: Write GitHub Actions Summary
+        if: always()
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA256: ${{ steps.hash.outputs.sha256 }}
+          SHA1: ${{ steps.hash.outputs.sha1 }}
+          MATCH: ${{ steps.hash.outputs.SHA1_MATCH }}
+        run: |
+          {
+            echo "# NetBird PKG_HASH Result"
+            echo
+            echo "- Version: $VERSION"
+            echo "- SHA256: \`$SHA256\`"
+            echo "- SHA1: \`$SHA1\`"
+            echo "- SHA1 verification: $MATCH"
+            echo
+            echo '```makefile'
+            echo "PKG_VERSION:=$VERSION"
+            echo "PKG_HASH:=$SHA256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload hash result
+        if: always() && steps.hash.outputs.sha256 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: netbird-${{ inputs.version }}-hash
+          path: result.txt
+          if-no-files-found: error
+          retention-days: 30
