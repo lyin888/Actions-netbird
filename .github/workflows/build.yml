@@ -1,50 +1,209 @@
-name: Build NetBird & LuCI App
+name: Build NetBird for ImmortalWrt x86-64
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+    paths:
+      - 'netbird/**'
+      - '.github/workflows/build.yml'
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
+
+concurrency:
+  group: netbird-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDK_URL: https://github.com/lyin888/Actions-x64/releases/download/2026.11.03-061400/immortalwrt-sdk-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  NETBIRD_VERSION: 0.85.1
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - x86_64
+    name: Build NetBird and LuCI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
     steps:
-      - name: Checkout repository
+      - name: Checkout build repository
         uses: actions/checkout@v4
 
-      - name: Clone luci-app-netbird
+      - name: Install build dependencies
         run: |
-          git clone --depth 1 https://github.com/looong-cat/luci-app-netbird.git feeds/luci-app-netbird
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            flex \
+            bison \
+            g++ \
+            gawk \
+            gcc-multilib \
+            gettext \
+            git \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-distutils \
+            rsync \
+            unzip \
+            zlib1g-dev \
+            file \
+            wget \
+            curl \
+            zstd
 
-      - name: Build packages with ImmortalWrt SDK
-        uses: immortalwrt/gh-action-sdk@v4.1
-        env:
-          ARCH: ${{ matrix.arch }}
-          FEEDNAME: packages_ci
-          PACKAGES: "netbird luci-app-netbird"
-          V: s
-          IGNORE_ERRORS: 0
-          NO_DEFAULT_FEEDS: 0
-
-      - name: List built packages (debug)
-        if: always()
+      - name: Download ImmortalWrt SDK
         run: |
-          echo "===== bin/packages tree ====="
-          find bin/packages -type f -name "*.ipk" 2>/dev/null | sort || true
-          echo "===== bin/targets tree ====="
-          find bin/targets -type f -name "*.ipk" 2>/dev/null | sort || true
+          mkdir -p "$RUNNER_TEMP/sdk"
+          wget --progress=dot:giga \
+            --tries=5 \
+            --timeout=60 \
+            "$SDK_URL" \
+            -O "$RUNNER_TEMP/sdk.tar.zst"
 
-      - name: Upload all built packages
-        if: always()
+          test -s "$RUNNER_TEMP/sdk.tar.zst"
+
+      - name: Extract SDK
+        id: sdk
+        run: |
+          tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" \
+            -C "$RUNNER_TEMP/sdk"
+
+          SDK_DIR="$(find "$RUNNER_TEMP/sdk" \
+            -mindepth 1 -maxdepth 2 \
+            -type f -name Makefile \
+            -printf '%h\n' | head -n 1)"
+
+          if [ -z "$SDK_DIR" ]; then
+            echo "ERROR: SDK directory not found"
+            exit 1
+          fi
+
+          echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+
+          echo "========== SDK =========="
+          echo "$SDK_DIR"
+          grep -E 'CONFIG_TARGET|CONFIG_ARCH' \
+            "$SDK_DIR/.config" || true
+
+      - name: Update and install feeds
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          test -f feeds/luci/luci.mk
+          test -f package/feeds/packages/golang/Makefile
+
+      - name: Import NetBird package
+        run: |
+          mkdir -p "$SDK_DIR/package/netbird"
+
+          cp -a netbird/. "$SDK_DIR/package/netbird/"
+
+          test -f "$SDK_DIR/package/netbird/Makefile"
+          test -f "$SDK_DIR/package/netbird/files/netbird.init"
+
+      - name: Download LuCI application source
+        run: |
+          git clone \
+            --depth=1 \
+            https://github.com/looong-cat/luci-app-netbird.git \
+            "$RUNNER_TEMP/luci-app-netbird"
+
+          LUCI_COMMIT="$(git -C "$RUNNER_TEMP/luci-app-netbird" rev-parse HEAD)"
+
+          echo "LUCI_COMMIT=$LUCI_COMMIT" >> "$GITHUB_ENV"
+
+          mkdir -p "$SDK_DIR/package/luci-app-netbird"
+
+          cp -a \
+            "$RUNNER_TEMP/luci-app-netbird/luci-app-netbird/." \
+            "$SDK_DIR/package/luci-app-netbird/"
+
+          test -f "$SDK_DIR/package/luci-app-netbird/Makefile"
+
+          echo "LuCI commit: $LUCI_COMMIT"
+
+      - name: Prepare SDK configuration
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          make defconfig
+
+          echo "========== Target configuration =========="
+          grep -E \
+            'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_USE_APK' \
+            .config || true
+
+      - name: Compile NetBird
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          make -j2 package/netbird/compile V=s
+
+      - name: Compile LuCI application
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          make -j2 package/luci-app-netbird/compile V=s
+
+      - name: Collect and verify packages
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          find bin/packages -type f \
+            \( \
+              -name 'netbird*.ipk' -o \
+              -name 'netbird*.apk' -o \
+              -name 'luci-app-netbird*.ipk' -o \
+              -name 'luci-app-netbird*.apk' -o \
+              -name 'luci-i18n-netbird-zh-cn*.ipk' -o \
+              -name 'luci-i18n-netbird-zh-cn*.apk' \
+            \) \
+            -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
+
+          echo "========== Build results =========="
+
+          ls -lh "$GITHUB_WORKSPACE/dist"
+
+          test -n "$(find "$GITHUB_WORKSPACE/dist" \
+            -maxdepth 1 -type f -name 'netbird*')"
+
+          test -n "$(find "$GITHUB_WORKSPACE/dist" \
+            -maxdepth 1 -type f -name 'luci-app-netbird*')"
+
+      - name: Generate build information
+        run: |
+          cat > dist/BUILD_INFO.txt <<EOF
+          Project: NetBird for ImmortalWrt
+          Target: x86_64
+          SDK: $SDK_URL
+          NetBird version: $NETBIRD_VERSION
+          LuCI repository: https://github.com/looong-cat/luci-app-netbird
+          LuCI commit: $LUCI_COMMIT
+          Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Build commit: $GITHUB_SHA
+          EOF
+
+          cd dist
+          sha256sum * > SHA256SUMS
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.arch }}
-          path: |
-            bin/packages/${{ matrix.arch }}/
-            bin/targets/
-          if-no-files-found: warn
+          name: netbird-immortalwrt-x86-64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
