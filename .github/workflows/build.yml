@@ -1,0 +1,36 @@
+name: Build NetBird & LuCI App
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch:
+          - x86_64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone luci-app-netbird
+        run: |
+          git clone https://github.com/looong-cat/luci-app-netbird.git feeds/luci-app-netbird
+
+      - name: Build packages with ImmortalWrt SDK
+        uses: immortalwrt/gh-action-sdk@v4.1
+        env:
+          ARCH: ${{ matrix.arch }}
+          FEEDNAME: packages_ci
+          PACKAGES: "netbird luci-app-netbird"
+          V: s
+        # 注意：gh-action-sdk 会自动把当前仓库作为 feed 加入 feeds.conf
+
+      - name: Upload built packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: bin/packages/${{ matrix.arch }}/packages_ci/*.ipk
