@@ -7,7 +7,7 @@ on:
     branches:
       - main
     paths:
-      - 'netbird/**'
+      - 'feeds/packages/net/NetBird/**'
       - '.github/workflows/build.yml'
 
   release:
@@ -23,7 +23,6 @@ concurrency:
 
 env:
   SDK_URL: https://github.com/lyin888/Actions-x64/releases/download/2026.11.03-061400/immortalwrt-sdk-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-  NETBIRD_VERSION: 0.85.1
 
 jobs:
   build:
@@ -42,7 +41,7 @@ jobs:
 
 
       # =====================================================
-      # 2. 安装 Ubuntu 编译依赖
+      # 2. 安装编译依赖
       # =====================================================
 
       - name: Install build dependencies
@@ -58,6 +57,7 @@ jobs:
             flex \
             bison \
             g++ \
+            g++-multilib \
             gawk \
             gcc-multilib \
             gettext \
@@ -77,6 +77,7 @@ jobs:
           echo "========== TOOL VERSIONS =========="
 
           gcc --version
+          g++ --version
           make --version
           python3 --version
           git --version
@@ -84,7 +85,67 @@ jobs:
 
 
       # =====================================================
-      # 3. 下载 SDK
+      # 3. 检查 NetBird 源码
+      # =====================================================
+
+      - name: Verify NetBird source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          NETBIRD_SOURCE="$GITHUB_WORKSPACE/feeds/packages/net/NetBird"
+
+          echo "========== SOURCE DIRECTORY =========="
+
+          echo "$NETBIRD_SOURCE"
+
+          test -d "$NETBIRD_SOURCE"
+          test -f "$NETBIRD_SOURCE/Makefile"
+          test -f "$NETBIRD_SOURCE/files/netbird.init"
+
+          echo "========== PACKAGE NAME =========="
+
+          grep -Fx 'PKG_NAME:=netbird' \
+            "$NETBIRD_SOURCE/Makefile"
+
+          echo "========== PACKAGE VERSION =========="
+
+          NETBIRD_VERSION="$(
+            sed -n 's/^PKG_VERSION:=//p' \
+              "$NETBIRD_SOURCE/Makefile" | head -n 1
+          )"
+
+          if [ -z "$NETBIRD_VERSION" ]; then
+            echo "ERROR: Cannot determine NetBird version"
+            exit 1
+          fi
+
+          echo "NETBIRD_VERSION=$NETBIRD_VERSION" >> "$GITHUB_ENV"
+
+          echo "NetBird version: $NETBIRD_VERSION"
+
+          echo "========== PACKAGE HASH =========="
+
+          PKG_HASH="$(
+            sed -n 's/^PKG_HASH:=//p' \
+              "$NETBIRD_SOURCE/Makefile" | head -n 1
+          )"
+
+          if [[ ! "$PKG_HASH" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "ERROR: Invalid PKG_HASH"
+            exit 1
+          fi
+
+          echo "PKG_HASH=$PKG_HASH"
+
+          echo "========== SOURCE FILES =========="
+
+          find "$NETBIRD_SOURCE" \
+            -maxdepth 3 -type f -print | sort
+
+
+      # =====================================================
+      # 4. 下载 SDK
       # =====================================================
 
       - name: Download ImmortalWrt SDK
@@ -94,7 +155,7 @@ jobs:
 
           mkdir -p "$RUNNER_TEMP/sdk"
 
-          echo "========== DOWNLOAD SDK =========="
+          echo "========== SDK DOWNLOAD =========="
 
           wget \
             --progress=dot:giga \
@@ -104,24 +165,21 @@ jobs:
             "$SDK_URL" \
             -O "$RUNNER_TEMP/sdk.tar.zst"
 
-          if [ ! -s "$RUNNER_TEMP/sdk.tar.zst" ]; then
-            echo "ERROR: SDK archive is empty"
-            exit 1
-          fi
+          test -s "$RUNNER_TEMP/sdk.tar.zst"
 
-          echo "========== SDK ARCHIVE =========="
+          echo "========== SDK FILE =========="
 
           ls -lh "$RUNNER_TEMP/sdk.tar.zst"
 
-          echo "========== VERIFY ZSTD ARCHIVE =========="
+          echo "========== VERIFY ARCHIVE =========="
 
           zstd -t "$RUNNER_TEMP/sdk.tar.zst"
 
-          echo "SDK download and archive verification succeeded."
+          echo "SDK archive verification succeeded."
 
 
       # =====================================================
-      # 4. 解压 SDK 并识别真实根目录
+      # 5. 解压 SDK
       # =====================================================
 
       - name: Extract SDK
@@ -131,23 +189,10 @@ jobs:
 
           SDK_EXTRACT_DIR="$RUNNER_TEMP/sdk"
 
-          echo "========== EXTRACT SDK =========="
-
           tar \
             --zstd \
             -xf "$RUNNER_TEMP/sdk.tar.zst" \
             -C "$SDK_EXTRACT_DIR"
-
-          echo "========== EXTRACTED DIRECTORY TREE =========="
-
-          find "$SDK_EXTRACT_DIR" \
-            -maxdepth 4 \
-            \( \
-              -name Makefile -o \
-              -name toplevel.mk -o \
-              -name feeds.conf.default \
-            \) \
-            -print
 
           echo "========== LOCATE SDK ROOT =========="
 
@@ -175,80 +220,30 @@ jobs:
 
           if [ -z "$SDK_DIR" ]; then
 
-            echo "ERROR: SDK root directory not found"
+            echo "ERROR: SDK root not found"
 
-            echo "========== EXTRACTED CONTENTS =========="
-
-            ls -lah "$SDK_EXTRACT_DIR"
+            find "$SDK_EXTRACT_DIR" \
+              -maxdepth 5 -print | head -200
 
             exit 1
 
           fi
 
-          # GITHUB_ENV 只负责传递给后续 Shell 步骤
           echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
 
           echo "========== SDK ROOT =========="
 
-          printf 'SDK_DIR=<%s>\n' "$SDK_DIR"
-
-          echo "========== VERIFY SDK ROOT =========="
+          printf '%s\n' "$SDK_DIR"
 
           test -f "$SDK_DIR/Makefile"
           test -f "$SDK_DIR/include/toplevel.mk"
           test -f "$SDK_DIR/scripts/feeds"
 
-          echo "SDK extraction and verification succeeded."
+          echo "SDK extraction succeeded."
 
 
       # =====================================================
-      # 5. 独立诊断 SDK 环境变量
-      # =====================================================
-
-      - name: Diagnose SDK directory
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          echo "========== ENVIRONMENT =========="
-
-          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
-          echo "RUNNER_TEMP=$RUNNER_TEMP"
-
-          echo "========== SDK_DIR =========="
-
-          if [ "${SDK_DIR+x}" = x ]; then
-            printf 'SDK_DIR=<%s>\n' "$SDK_DIR"
-          else
-            echo "ERROR: SDK_DIR is not set"
-            exit 1
-          fi
-
-          if [ -z "$SDK_DIR" ]; then
-            echo "ERROR: SDK_DIR is empty"
-            exit 1
-          fi
-
-          if [ ! -d "$SDK_DIR" ]; then
-            echo "ERROR: SDK directory does not exist"
-            exit 1
-          fi
-
-          echo "========== SDK FILES =========="
-
-          ls -lah "$SDK_DIR"
-
-          echo "========== SDK STRUCTURE =========="
-
-          test -f "$SDK_DIR/Makefile"
-          test -f "$SDK_DIR/include/toplevel.mk"
-          test -f "$SDK_DIR/scripts/feeds"
-
-          echo "SDK environment verification succeeded."
-
-
-      # =====================================================
-      # 6. 检查 SDK 版本和目标架构
+      # 6. 验证 SDK
       # =====================================================
 
       - name: Verify SDK environment
@@ -256,35 +251,38 @@ jobs:
         run: |
           set -Eeuo pipefail
 
+          echo "========== SDK_DIR =========="
+
+          printf 'SDK_DIR=<%s>\n' "${SDK_DIR:-UNSET}"
+
+          if [ -z "${SDK_DIR:-}" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: SDK_DIR is invalid"
+            exit 1
+          fi
+
           cd "$SDK_DIR"
-
-          echo "========== SDK VERSION =========="
-
-          grep -E \
-            'CONFIG_VERSION_NUMBER|CONFIG_VERSION_CODE' \
-            .config || true
-
-          echo "========== SDK TARGET =========="
-
-          grep -E \
-            'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_ARCH="x86_64"|CONFIG_USE_APK' \
-            .config || true
-
-          echo "========== TOOLCHAIN =========="
-
-          find staging_dir \
-            -maxdepth 3 \
-            -type d \
-            -name '*toolchain*' \
-            -print | head -20
 
           echo "========== SDK DIRECTORY =========="
 
           pwd
 
+          echo "========== SDK CONFIG =========="
+
+          grep -E \
+            'CONFIG_VERSION_NUMBER|CONFIG_VERSION_CODE|CONFIG_TARGET_x86|CONFIG_USE_APK' \
+            .config || true
+
+          echo "========== REQUIRED FILES =========="
+
+          test -f Makefile
+          test -f include/toplevel.mk
+          test -f scripts/feeds
+
+          echo "SDK verification succeeded."
+
 
       # =====================================================
-      # 7. 更新并安装 feeds
+      # 7. 更新并安装 SDK feeds
       # =====================================================
 
       - name: Update and install feeds
@@ -302,33 +300,25 @@ jobs:
 
           ./scripts/feeds install -a
 
-          echo "========== CHECK GOLANG =========="
+          echo "========== VERIFY GOLANG =========="
 
-          if [ ! -f feeds/packages/lang/golang/golang-package.mk ]; then
-            echo "ERROR: golang-package.mk not found"
-            exit 1
-          fi
+          test -f feeds/packages/lang/golang/golang-package.mk
 
-          echo "========== CHECK LUCI =========="
+          echo "========== VERIFY LUCI =========="
 
-          if [ ! -f feeds/luci/luci.mk ]; then
-            echo "ERROR: luci.mk not found"
-            exit 1
-          fi
+          test -f feeds/luci/luci.mk
 
           echo "========== FEED COMMITS =========="
 
           for feed in feeds/packages feeds/luci; do
-
             if [ -d "$feed/.git" ]; then
               echo "$feed: $(git -C "$feed" rev-parse HEAD)"
             fi
-
           done
 
 
       # =====================================================
-      # 8. 导入 NetBird 软件包
+      # 8. 导入 NetBird
       # =====================================================
 
       - name: Import NetBird package
@@ -338,49 +328,75 @@ jobs:
 
           cd "$SDK_DIR"
 
-          NETBIRD_SOURCE="$GITHUB_WORKSPACE/netbird"
+          NETBIRD_SOURCE="$GITHUB_WORKSPACE/feeds/packages/net/NetBird"
 
-          echo "========== CHECK SOURCE =========="
+          NETBIRD_TARGET="$SDK_DIR/feeds/packages/net/netbird"
+
+          echo "========== SOURCE CHECK =========="
 
           test -f "$NETBIRD_SOURCE/Makefile"
           test -f "$NETBIRD_SOURCE/files/netbird.init"
 
-          echo "========== CHECK VERSION =========="
+          echo "========== TARGET DIRECTORY =========="
 
-          grep -F \
-            "PKG_VERSION:=$NETBIRD_VERSION" \
-            "$NETBIRD_SOURCE/Makefile"
+          echo "$NETBIRD_TARGET"
 
-          echo "========== IMPORT NETBIRD =========="
+          echo "========== REPLACE FEED PACKAGE =========="
 
-          mkdir -p feeds/packages/net/netbird
+          # SDK 的 packages feed 可能已经包含旧版 netbird。
+          # 用仓库中的版本替换该目录，避免同名包重复定义。
+
+          rm -rf "$NETBIRD_TARGET"
+
+          mkdir -p "$NETBIRD_TARGET"
 
           cp -a \
             "$NETBIRD_SOURCE/." \
-            feeds/packages/net/netbird/
+            "$NETBIRD_TARGET/"
 
-          echo "========== NETBIRD MAKEFILE =========="
+          echo "========== VERIFY IMPORT =========="
 
-          cat feeds/packages/net/netbird/Makefile
+          test -f "$NETBIRD_TARGET/Makefile"
+          test -f "$NETBIRD_TARGET/files/netbird.init"
 
-          echo "========== NETBIRD INIT =========="
+          grep -Fx 'PKG_NAME:=netbird' \
+            "$NETBIRD_TARGET/Makefile"
 
-          cat feeds/packages/net/netbird/files/netbird.init
+          echo "========== VERIFY GOLANG INCLUDE =========="
 
-          echo "========== INSTALL NETBIRD FEED =========="
+          grep -F \
+            'include ../../lang/golang/golang-package.mk' \
+            "$NETBIRD_TARGET/Makefile"
+
+          test -f feeds/packages/lang/golang/golang-package.mk
+
+          echo "========== REBUILD FEED INDEX =========="
+
+          ./scripts/feeds update -i packages
+
+          echo "========== INSTALL NETBIRD =========="
 
           ./scripts/feeds install -p packages netbird
 
-          test -f package/feeds/packages/netbird/Makefile
+          echo "========== VERIFY FEED LINK =========="
 
-          echo "NetBird package import succeeded."
+          if [ ! -e package/feeds/packages/netbird/Makefile ]; then
+            echo "ERROR: NetBird feed link missing"
+            exit 1
+          fi
+
+          echo "========== RESOLVED SOURCE =========="
+
+          readlink -f package/feeds/packages/netbird
+
+          echo "NetBird import succeeded."
 
 
       # =====================================================
       # 9. 下载 LuCI 源码
       # =====================================================
 
-      - name: Download LuCI application source
+      - name: Download LuCI application
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -392,7 +408,9 @@ jobs:
             https://github.com/looong-cat/luci-app-netbird.git \
             "$LUCI_REPOSITORY"
 
-          LUCI_COMMIT="$(git -C "$LUCI_REPOSITORY" rev-parse HEAD)"
+          LUCI_COMMIT="$(
+            git -C "$LUCI_REPOSITORY" rev-parse HEAD
+          )"
 
           echo "LUCI_COMMIT=$LUCI_COMMIT" >> "$GITHUB_ENV"
 
@@ -400,64 +418,39 @@ jobs:
 
           echo "$LUCI_COMMIT"
 
-          echo "========== LUCI REPOSITORY FILES =========="
+          # 根据实际仓库结构，软件包位于此目录。
+          LUCI_SOURCE="$LUCI_REPOSITORY/luci-app-netbird"
 
-          find "$LUCI_REPOSITORY" \
-            -maxdepth 4 \
-            -type f \
-            -print | sort | head -200
+          echo "========== LUCI SOURCE =========="
 
-          echo "========== LOCATE LUCI MAKEFILE =========="
+          echo "$LUCI_SOURCE"
 
-          LUCI_MAKEFILE=""
+          test -f "$LUCI_SOURCE/Makefile"
 
-          while IFS= read -r makefile; do
+          grep -F \
+            'include $(TOPDIR)/feeds/luci/luci.mk' \
+            "$LUCI_SOURCE/Makefile"
 
-            if grep -Eq \
-              'luci\.mk|LUCI_TITLE|Package/luci-app-netbird' \
-              "$makefile"; then
+          echo "========== LUCI FILES =========="
 
-              LUCI_MAKEFILE="$makefile"
-              break
+          find "$LUCI_SOURCE" \
+            -maxdepth 5 -type f -print | sort
 
-            fi
-
-          done < <(
-            find "$LUCI_REPOSITORY" \
-              -type f \
-              -name Makefile \
-              -print | sort
-          )
-
-          if [ -z "$LUCI_MAKEFILE" ]; then
-
-            echo "ERROR: LuCI package Makefile not found"
-
-            exit 1
-
-          fi
-
-          LUCI_SRC_DIR="$(dirname "$LUCI_MAKEFILE")"
-
-          echo "========== LUCI PACKAGE SOURCE =========="
-
-          echo "$LUCI_SRC_DIR"
-
-          echo "========== COPY LUCI PACKAGE =========="
+          echo "========== IMPORT LUCI =========="
 
           mkdir -p "$SDK_DIR/package/luci-app-netbird"
 
           cp -a \
-            "$LUCI_SRC_DIR/." \
+            "$LUCI_SOURCE/." \
             "$SDK_DIR/package/luci-app-netbird/"
 
           test -f "$SDK_DIR/package/luci-app-netbird/Makefile"
 
-          echo "LuCI source import succeeded."
+          echo "LuCI import succeeded."
 
 
       # =====================================================
-      # 10. 检查 LuCI 软件包
+      # 10. 验证 LuCI 软件包
       # =====================================================
 
       - name: Verify LuCI package
@@ -467,22 +460,24 @@ jobs:
 
           cd "$SDK_DIR"
 
-          echo "========== LUCI MAKEFILE =========="
+          LUCI_MAKEFILE="package/luci-app-netbird/Makefile"
 
-          cat package/luci-app-netbird/Makefile
+          echo "========== LUCI PACKAGE =========="
 
-          echo "========== PACKAGE DEFINITIONS =========="
+          grep -E \
+            'LUCI_TITLE|LUCI_DEPENDS|LUCI_EXTRA_DEPENDS|PKG_NAME|PKG_VERSION|LUCI_PKGARCH|luci.mk' \
+            "$LUCI_MAKEFILE"
 
-          grep -nE \
-            'Package/|LUCI_DEPENDS|DEPENDS|include.*luci.mk|LUCI_TITLE' \
-            package/luci-app-netbird/Makefile || true
+          echo "========== CHECK LUCI FEED =========="
 
-          echo "========== LUCI SOURCE FILES =========="
+          test -f feeds/luci/luci.mk
+
+          echo "========== CHECK PACKAGE FILES =========="
 
           find package/luci-app-netbird \
-            -maxdepth 5 \
-            -type f \
-            -print | sort
+            -maxdepth 5 -type f -print | sort
+
+          echo "LuCI package verification succeeded."
 
 
       # =====================================================
@@ -496,11 +491,9 @@ jobs:
 
           cd "$SDK_DIR"
 
-          echo "========== MAKE DEFCONFIG =========="
-
           make defconfig
 
-          echo "========== FINAL TARGET CONFIGURATION =========="
+          echo "========== FINAL CONFIGURATION =========="
 
           grep -E \
             'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_USE_APK' \
@@ -508,7 +501,7 @@ jobs:
 
 
       # =====================================================
-      # 12. 准备 NetBird 软件包
+      # 12. 准备 NetBird
       # =====================================================
 
       - name: Prepare NetBird package
@@ -541,7 +534,7 @@ jobs:
       # 14. 编译 LuCI
       # =====================================================
 
-      - name: Compile LuCI application
+      - name: Compile LuCI
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -566,7 +559,12 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/dist"
 
-          echo "========== SEARCH BUILD OUTPUT =========="
+          if [ ! -d bin/packages ]; then
+            echo "ERROR: bin/packages does not exist"
+            exit 1
+          fi
+
+          echo "========== SEARCH PACKAGES =========="
 
           find bin/packages \
             -type f \
@@ -581,35 +579,23 @@ jobs:
             -print \
             -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
 
-          echo "========== BUILD OUTPUT =========="
+          echo "========== OUTPUT FILES =========="
 
-          ls -lh "$GITHUB_WORKSPACE/dist"
+          ls -lah "$GITHUB_WORKSPACE/dist"
 
           echo "========== VERIFY NETBIRD =========="
 
-          if ! find "$GITHUB_WORKSPACE/dist" \
+          find "$GITHUB_WORKSPACE/dist" \
             -maxdepth 1 \
             -type f \
-            -name 'netbird*' | grep -q .; then
-
-            echo "ERROR: NetBird package missing"
-
-            exit 1
-
-          fi
+            -name 'netbird*' | grep -q .
 
           echo "========== VERIFY LUCI =========="
 
-          if ! find "$GITHUB_WORKSPACE/dist" \
+          find "$GITHUB_WORKSPACE/dist" \
             -maxdepth 1 \
             -type f \
-            -name 'luci-app-netbird*' | grep -q .; then
-
-            echo "ERROR: LuCI package missing"
-
-            exit 1
-
-          fi
+            -name 'luci-app-netbird*' | grep -q .
 
           echo "Package collection succeeded."
 
@@ -622,8 +608,6 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-
-          mkdir -p dist
 
           cat > dist/BUILD_INFO.txt <<EOF
           Project: NetBird for ImmortalWrt
@@ -641,7 +625,7 @@ jobs:
 
           sha256sum * > SHA256SUMS
 
-          echo "========== BUILD INFORMATION =========="
+          echo "========== BUILD INFO =========="
 
           cat BUILD_INFO.txt
 
@@ -651,7 +635,7 @@ jobs:
 
 
       # =====================================================
-      # 17. 上传 Actions 编译产物
+      # 17. 上传 Actions 产物
       # =====================================================
 
       - name: Upload build artifacts
