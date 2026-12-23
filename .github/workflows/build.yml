@@ -9,6 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         arch:
           - x86_64
@@ -18,7 +19,7 @@ jobs:
 
       - name: Clone luci-app-netbird
         run: |
-          git clone https://github.com/looong-cat/luci-app-netbird.git feeds/luci-app-netbird
+          git clone --depth 1 https://github.com/looong-cat/luci-app-netbird.git feeds/luci-app-netbird
 
       - name: Build packages with ImmortalWrt SDK
         uses: immortalwrt/gh-action-sdk@v4.1
@@ -27,10 +28,23 @@ jobs:
           FEEDNAME: packages_ci
           PACKAGES: "netbird luci-app-netbird"
           V: s
-        # 注意：gh-action-sdk 会自动把当前仓库作为 feed 加入 feeds.conf
+          IGNORE_ERRORS: 0
+          NO_DEFAULT_FEEDS: 0
 
-      - name: Upload built packages
+      - name: List built packages (debug)
+        if: always()
+        run: |
+          echo "===== bin/packages tree ====="
+          find bin/packages -type f -name "*.ipk" 2>/dev/null | sort || true
+          echo "===== bin/targets tree ====="
+          find bin/targets -type f -name "*.ipk" 2>/dev/null | sort || true
+
+      - name: Upload all built packages
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.arch }}
-          path: bin/packages/${{ matrix.arch }}/packages_ci/*.ipk
+          path: |
+            bin/packages/${{ matrix.arch }}/
+            bin/targets/
+          if-no-files-found: warn
