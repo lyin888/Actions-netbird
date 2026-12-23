@@ -1,2 +1,675 @@
-Run cd "$SDK_DIR"
-Error: Process completed with exit code 1.
+name: Build NetBird for ImmortalWrt x86-64
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - main
+    paths:
+      - 'netbird/**'
+      - '.github/workflows/build.yml'
+
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
+
+concurrency:
+  group: netbird-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDK_URL: https://github.com/lyin888/Actions-x64/releases/download/2026.11.03-061400/immortalwrt-sdk-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  NETBIRD_VERSION: 0.85.1
+
+jobs:
+  build:
+    name: Build NetBird and LuCI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+
+      # =====================================================
+      # 1. 获取构建仓库
+      # =====================================================
+
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+
+      # =====================================================
+      # 2. 安装 Ubuntu 编译依赖
+      # =====================================================
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            flex \
+            bison \
+            g++ \
+            gawk \
+            gcc-multilib \
+            gettext \
+            git \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-setuptools \
+            rsync \
+            unzip \
+            zlib1g-dev \
+            file \
+            wget \
+            curl \
+            zstd
+
+          echo "========== TOOL VERSIONS =========="
+
+          gcc --version
+          make --version
+          python3 --version
+          git --version
+          zstd --version
+
+
+      # =====================================================
+      # 3. 下载 SDK
+      # =====================================================
+
+      - name: Download ImmortalWrt SDK
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p "$RUNNER_TEMP/sdk"
+
+          echo "========== DOWNLOAD SDK =========="
+
+          wget \
+            --progress=dot:giga \
+            --tries=5 \
+            --timeout=60 \
+            --waitretry=5 \
+            "$SDK_URL" \
+            -O "$RUNNER_TEMP/sdk.tar.zst"
+
+          if [ ! -s "$RUNNER_TEMP/sdk.tar.zst" ]; then
+            echo "ERROR: SDK archive is empty"
+            exit 1
+          fi
+
+          echo "========== SDK ARCHIVE =========="
+
+          ls -lh "$RUNNER_TEMP/sdk.tar.zst"
+
+          echo "========== VERIFY ZSTD ARCHIVE =========="
+
+          zstd -t "$RUNNER_TEMP/sdk.tar.zst"
+
+          echo "SDK download and archive verification succeeded."
+
+
+      # =====================================================
+      # 4. 解压 SDK 并识别真实根目录
+      # =====================================================
+
+      - name: Extract SDK
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          SDK_EXTRACT_DIR="$RUNNER_TEMP/sdk"
+
+          echo "========== EXTRACT SDK =========="
+
+          tar \
+            --zstd \
+            -xf "$RUNNER_TEMP/sdk.tar.zst" \
+            -C "$SDK_EXTRACT_DIR"
+
+          echo "========== EXTRACTED DIRECTORY TREE =========="
+
+          find "$SDK_EXTRACT_DIR" \
+            -maxdepth 4 \
+            \( \
+              -name Makefile -o \
+              -name toplevel.mk -o \
+              -name feeds.conf.default \
+            \) \
+            -print
+
+          echo "========== LOCATE SDK ROOT =========="
+
+          SDK_DIR=""
+
+          while IFS= read -r file; do
+
+            candidate="$(dirname "$(dirname "$file")")"
+
+            if [ -f "$candidate/Makefile" ] && \
+               [ -f "$candidate/include/toplevel.mk" ] && \
+               [ -f "$candidate/scripts/feeds" ]; then
+
+              SDK_DIR="$candidate"
+              break
+
+            fi
+
+          done < <(
+            find "$SDK_EXTRACT_DIR" \
+              -type f \
+              -path '*/include/toplevel.mk' \
+              -print
+          )
+
+          if [ -z "$SDK_DIR" ]; then
+
+            echo "ERROR: SDK root directory not found"
+
+            echo "========== EXTRACTED CONTENTS =========="
+
+            ls -lah "$SDK_EXTRACT_DIR"
+
+            exit 1
+
+          fi
+
+          # GITHUB_ENV 只负责传递给后续 Shell 步骤
+          echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+
+          echo "========== SDK ROOT =========="
+
+          printf 'SDK_DIR=<%s>\n' "$SDK_DIR"
+
+          echo "========== VERIFY SDK ROOT =========="
+
+          test -f "$SDK_DIR/Makefile"
+          test -f "$SDK_DIR/include/toplevel.mk"
+          test -f "$SDK_DIR/scripts/feeds"
+
+          echo "SDK extraction and verification succeeded."
+
+
+      # =====================================================
+      # 5. 独立诊断 SDK 环境变量
+      # =====================================================
+
+      - name: Diagnose SDK directory
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          echo "========== ENVIRONMENT =========="
+
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "RUNNER_TEMP=$RUNNER_TEMP"
+
+          echo "========== SDK_DIR =========="
+
+          if [ "${SDK_DIR+x}" = x ]; then
+            printf 'SDK_DIR=<%s>\n' "$SDK_DIR"
+          else
+            echo "ERROR: SDK_DIR is not set"
+            exit 1
+          fi
+
+          if [ -z "$SDK_DIR" ]; then
+            echo "ERROR: SDK_DIR is empty"
+            exit 1
+          fi
+
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: SDK directory does not exist"
+            exit 1
+          fi
+
+          echo "========== SDK FILES =========="
+
+          ls -lah "$SDK_DIR"
+
+          echo "========== SDK STRUCTURE =========="
+
+          test -f "$SDK_DIR/Makefile"
+          test -f "$SDK_DIR/include/toplevel.mk"
+          test -f "$SDK_DIR/scripts/feeds"
+
+          echo "SDK environment verification succeeded."
+
+
+      # =====================================================
+      # 6. 检查 SDK 版本和目标架构
+      # =====================================================
+
+      - name: Verify SDK environment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          echo "========== SDK VERSION =========="
+
+          grep -E \
+            'CONFIG_VERSION_NUMBER|CONFIG_VERSION_CODE' \
+            .config || true
+
+          echo "========== SDK TARGET =========="
+
+          grep -E \
+            'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_ARCH="x86_64"|CONFIG_USE_APK' \
+            .config || true
+
+          echo "========== TOOLCHAIN =========="
+
+          find staging_dir \
+            -maxdepth 3 \
+            -type d \
+            -name '*toolchain*' \
+            -print | head -20
+
+          echo "========== SDK DIRECTORY =========="
+
+          pwd
+
+
+      # =====================================================
+      # 7. 更新并安装 feeds
+      # =====================================================
+
+      - name: Update and install feeds
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          echo "========== UPDATE FEEDS =========="
+
+          ./scripts/feeds update -a
+
+          echo "========== INSTALL FEEDS =========="
+
+          ./scripts/feeds install -a
+
+          echo "========== CHECK GOLANG =========="
+
+          if [ ! -f feeds/packages/lang/golang/golang-package.mk ]; then
+            echo "ERROR: golang-package.mk not found"
+            exit 1
+          fi
+
+          echo "========== CHECK LUCI =========="
+
+          if [ ! -f feeds/luci/luci.mk ]; then
+            echo "ERROR: luci.mk not found"
+            exit 1
+          fi
+
+          echo "========== FEED COMMITS =========="
+
+          for feed in feeds/packages feeds/luci; do
+
+            if [ -d "$feed/.git" ]; then
+              echo "$feed: $(git -C "$feed" rev-parse HEAD)"
+            fi
+
+          done
+
+
+      # =====================================================
+      # 8. 导入 NetBird 软件包
+      # =====================================================
+
+      - name: Import NetBird package
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          NETBIRD_SOURCE="$GITHUB_WORKSPACE/netbird"
+
+          echo "========== CHECK SOURCE =========="
+
+          test -f "$NETBIRD_SOURCE/Makefile"
+          test -f "$NETBIRD_SOURCE/files/netbird.init"
+
+          echo "========== CHECK VERSION =========="
+
+          grep -F \
+            "PKG_VERSION:=$NETBIRD_VERSION" \
+            "$NETBIRD_SOURCE/Makefile"
+
+          echo "========== IMPORT NETBIRD =========="
+
+          mkdir -p feeds/packages/net/netbird
+
+          cp -a \
+            "$NETBIRD_SOURCE/." \
+            feeds/packages/net/netbird/
+
+          echo "========== NETBIRD MAKEFILE =========="
+
+          cat feeds/packages/net/netbird/Makefile
+
+          echo "========== NETBIRD INIT =========="
+
+          cat feeds/packages/net/netbird/files/netbird.init
+
+          echo "========== INSTALL NETBIRD FEED =========="
+
+          ./scripts/feeds install -p packages netbird
+
+          test -f package/feeds/packages/netbird/Makefile
+
+          echo "NetBird package import succeeded."
+
+
+      # =====================================================
+      # 9. 下载 LuCI 源码
+      # =====================================================
+
+      - name: Download LuCI application source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          LUCI_REPOSITORY="$RUNNER_TEMP/luci-app-netbird"
+
+          git clone \
+            --depth=1 \
+            https://github.com/looong-cat/luci-app-netbird.git \
+            "$LUCI_REPOSITORY"
+
+          LUCI_COMMIT="$(git -C "$LUCI_REPOSITORY" rev-parse HEAD)"
+
+          echo "LUCI_COMMIT=$LUCI_COMMIT" >> "$GITHUB_ENV"
+
+          echo "========== LUCI COMMIT =========="
+
+          echo "$LUCI_COMMIT"
+
+          echo "========== LUCI REPOSITORY FILES =========="
+
+          find "$LUCI_REPOSITORY" \
+            -maxdepth 4 \
+            -type f \
+            -print | sort | head -200
+
+          echo "========== LOCATE LUCI MAKEFILE =========="
+
+          LUCI_MAKEFILE=""
+
+          while IFS= read -r makefile; do
+
+            if grep -Eq \
+              'luci\.mk|LUCI_TITLE|Package/luci-app-netbird' \
+              "$makefile"; then
+
+              LUCI_MAKEFILE="$makefile"
+              break
+
+            fi
+
+          done < <(
+            find "$LUCI_REPOSITORY" \
+              -type f \
+              -name Makefile \
+              -print | sort
+          )
+
+          if [ -z "$LUCI_MAKEFILE" ]; then
+
+            echo "ERROR: LuCI package Makefile not found"
+
+            exit 1
+
+          fi
+
+          LUCI_SRC_DIR="$(dirname "$LUCI_MAKEFILE")"
+
+          echo "========== LUCI PACKAGE SOURCE =========="
+
+          echo "$LUCI_SRC_DIR"
+
+          echo "========== COPY LUCI PACKAGE =========="
+
+          mkdir -p "$SDK_DIR/package/luci-app-netbird"
+
+          cp -a \
+            "$LUCI_SRC_DIR/." \
+            "$SDK_DIR/package/luci-app-netbird/"
+
+          test -f "$SDK_DIR/package/luci-app-netbird/Makefile"
+
+          echo "LuCI source import succeeded."
+
+
+      # =====================================================
+      # 10. 检查 LuCI 软件包
+      # =====================================================
+
+      - name: Verify LuCI package
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          echo "========== LUCI MAKEFILE =========="
+
+          cat package/luci-app-netbird/Makefile
+
+          echo "========== PACKAGE DEFINITIONS =========="
+
+          grep -nE \
+            'Package/|LUCI_DEPENDS|DEPENDS|include.*luci.mk|LUCI_TITLE' \
+            package/luci-app-netbird/Makefile || true
+
+          echo "========== LUCI SOURCE FILES =========="
+
+          find package/luci-app-netbird \
+            -maxdepth 5 \
+            -type f \
+            -print | sort
+
+
+      # =====================================================
+      # 11. 配置 SDK
+      # =====================================================
+
+      - name: Prepare SDK configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          echo "========== MAKE DEFCONFIG =========="
+
+          make defconfig
+
+          echo "========== FINAL TARGET CONFIGURATION =========="
+
+          grep -E \
+            'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_USE_APK' \
+            .config || true
+
+
+      # =====================================================
+      # 12. 准备 NetBird 软件包
+      # =====================================================
+
+      - name: Prepare NetBird package
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          make package/feeds/packages/netbird/prepare V=s
+
+
+      # =====================================================
+      # 13. 编译 NetBird
+      # =====================================================
+
+      - name: Compile NetBird
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          make -j2 \
+            package/feeds/packages/netbird/compile \
+            V=s
+
+
+      # =====================================================
+      # 14. 编译 LuCI
+      # =====================================================
+
+      - name: Compile LuCI application
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          make -j2 \
+            package/luci-app-netbird/compile \
+            V=s
+
+
+      # =====================================================
+      # 15. 收集编译产物
+      # =====================================================
+
+      - name: Collect build packages
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          echo "========== SEARCH BUILD OUTPUT =========="
+
+          find bin/packages \
+            -type f \
+            \( \
+              -name 'netbird*.ipk' -o \
+              -name 'netbird*.apk' -o \
+              -name 'luci-app-netbird*.ipk' -o \
+              -name 'luci-app-netbird*.apk' -o \
+              -name 'luci-i18n-netbird-zh-cn*.ipk' -o \
+              -name 'luci-i18n-netbird-zh-cn*.apk' \
+            \) \
+            -print \
+            -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
+
+          echo "========== BUILD OUTPUT =========="
+
+          ls -lh "$GITHUB_WORKSPACE/dist"
+
+          echo "========== VERIFY NETBIRD =========="
+
+          if ! find "$GITHUB_WORKSPACE/dist" \
+            -maxdepth 1 \
+            -type f \
+            -name 'netbird*' | grep -q .; then
+
+            echo "ERROR: NetBird package missing"
+
+            exit 1
+
+          fi
+
+          echo "========== VERIFY LUCI =========="
+
+          if ! find "$GITHUB_WORKSPACE/dist" \
+            -maxdepth 1 \
+            -type f \
+            -name 'luci-app-netbird*' | grep -q .; then
+
+            echo "ERROR: LuCI package missing"
+
+            exit 1
+
+          fi
+
+          echo "Package collection succeeded."
+
+
+      # =====================================================
+      # 16. 生成构建信息和 SHA256
+      # =====================================================
+
+      - name: Generate build information
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p dist
+
+          cat > dist/BUILD_INFO.txt <<EOF
+          Project: NetBird for ImmortalWrt
+          Target: x86-64
+          SDK: $SDK_URL
+          NetBird version: $NETBIRD_VERSION
+          LuCI repository: https://github.com/looong-cat/luci-app-netbird
+          LuCI commit: $LUCI_COMMIT
+          Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Build commit: $GITHUB_SHA
+          Runner: ubuntu-24.04
+          EOF
+
+          cd dist
+
+          sha256sum * > SHA256SUMS
+
+          echo "========== BUILD INFORMATION =========="
+
+          cat BUILD_INFO.txt
+
+          echo "========== SHA256SUMS =========="
+
+          cat SHA256SUMS
+
+
+      # =====================================================
+      # 17. 上传 Actions 编译产物
+      # =====================================================
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: netbird-immortalwrt-x86-64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+
+      # =====================================================
+      # 18. 发布 GitHub Release
+      # =====================================================
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
