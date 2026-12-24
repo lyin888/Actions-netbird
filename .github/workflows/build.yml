@@ -113,7 +113,7 @@ jobs:
           test -f "$NETBIRD_SOURCE/files/netbird.init"
           grep -Fx 'PKG_NAME:=netbird' "$NETBIRD_SOURCE/Makefile"
 
-          NETBIRD_VERSION="$(sed -n 's/^PKG_VERSION:=//p' "$NETBIRD_SOURCE/Makefile" | head -n 1)"
+          NETBIRD_VERSION="$(awk -F':=' '/^PKG_VERSION:=/ {print $2; exit}' "$NETBIRD_SOURCE/Makefile")"
           if [ -z "$NETBIRD_VERSION" ]; then
             echo "ERROR: Cannot determine NetBird version"
             exit 1
@@ -121,7 +121,7 @@ jobs:
           echo "NETBIRD_VERSION=$NETBIRD_VERSION" >> "$GITHUB_ENV"
           echo "NETBIRD_VERSION=$NETBIRD_VERSION"
 
-          PKG_HASH="$(sed -n 's/^PKG_HASH:=//p' "$NETBIRD_SOURCE/Makefile" | head -n 1)"
+          PKG_HASH="$(awk -F':=' '/^PKG_HASH:=/ {print $2; exit}' "$NETBIRD_SOURCE/Makefile")"
           if [[ ! "$PKG_HASH" =~ ^[a-fA-F0-9]{64}$ ]]; then
             echo "ERROR: Invalid PKG_HASH"
             exit 1
@@ -210,7 +210,7 @@ jobs:
           echo "LuCI import succeeded."
 
       # =====================================================
-      # 10. 配置 .config
+      # 10. 配置 .config（不用 heredoc，改用 printf）
       # =====================================================
 
       - name: Prepare build configuration
@@ -219,17 +219,18 @@ jobs:
           set -Eeuo pipefail
           cd "$SRC_DIR"
 
-          cat > .config << 'EOF'
-CONFIG_TARGET_x86=y
-CONFIG_TARGET_x86_64=y
-CONFIG_TARGET_x86_64_Generic=y
-CONFIG_PACKAGE_kmod-wireguard=y
-CONFIG_PACKAGE_netbird=y
-CONFIG_PACKAGE_luci-app-netbird=y
-EOF
-
-          # 清除 YAML 缩进可能带入的前导空格
-          sed -i 's/^[[:space:]]*//' .config
+          {
+            printf '%s\n' 'CONFIG_TARGET_x86=y'
+            printf '%s\n' 'CONFIG_TARGET_x86_64=y'
+            printf '%s\n' 'CONFIG_TARGET_x86_64_Generic=y'
+            printf '%s\n' 'CONFIG_PACKAGE_kmod-wireguard=y'
+            printf '%s\n' 'CONFIG_PACKAGE_kmod-crypto-lib-chacha20poly1305=y'
+            printf '%s\n' 'CONFIG_PACKAGE_kmod-crypto-lib-curve25519=y'
+            printf '%s\n' 'CONFIG_PACKAGE_kmod-udptunnel4=y'
+            printf '%s\n' 'CONFIG_PACKAGE_kmod-udptunnel6=y'
+            printf '%s\n' 'CONFIG_PACKAGE_netbird=y'
+            printf '%s\n' 'CONFIG_PACKAGE_luci-app-netbird=y'
+          } > .config
 
           make defconfig
 
@@ -371,7 +372,7 @@ EOF
           echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
       # =====================================================
-      # 15. BUILD_INFO + SHA256SUMS
+      # 15. BUILD_INFO + SHA256SUMS（不用 heredoc，改用 printf）
       # =====================================================
 
       - name: Generate build information
@@ -380,32 +381,30 @@ EOF
           set -Eeuo pipefail
           cd "$GITHUB_WORKSPACE/dist"
 
-          cat > BUILD_INFO.txt << EOF
-Project: NetBird for ImmortalWrt
-Target: x86-64
-Source: $IMMORTALWRT_REPO
-Source tag: $IMMORTALWRT_TAG
-NetBird version: $NETBIRD_VERSION
-LuCI repository: $LUCI_REPO
-LuCI commit: $LUCI_COMMIT
-Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-Build commit: $GITHUB_SHA
-Runner: ubuntu-24.04
-CPU threads: $(nproc)
-Build jobs: $BUILD_JOBS
-Bin archive: $ARCHIVE_NAME
-
-IMPORTANT - Kernel ABI:
-  The kmod-wireguard APK in this release must match the kernel ABI
-  of the target device. This build produces kmods and a firmware
-  image from the same kernel config, so they are self-consistent.
-  If your device is running a different firmware (for example a
-  custom Dave's Guitar build), the kmod will NOT install.
-  Flash the firmware from bin/targets/x86/64/ in the tar.zst archive,
-  or obtain a kmod-wireguard built with your device's exact kernel.
-EOF
-
-          sed -i 's/^[[:space:]]*//' BUILD_INFO.txt
+          {
+            printf 'Project: NetBird for ImmortalWrt\n'
+            printf 'Target: x86-64\n'
+            printf 'Source: %s\n' "$IMMORTALWRT_REPO"
+            printf 'Source tag: %s\n' "$IMMORTALWRT_TAG"
+            printf 'NetBird version: %s\n' "$NETBIRD_VERSION"
+            printf 'LuCI repository: %s\n' "$LUCI_REPO"
+            printf 'LuCI commit: %s\n' "$LUCI_COMMIT"
+            printf 'Build date: %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            printf 'Build commit: %s\n' "$GITHUB_SHA"
+            printf 'Runner: ubuntu-24.04\n'
+            printf 'CPU threads: %s\n' "$(nproc)"
+            printf 'Build jobs: %s\n' "$BUILD_JOBS"
+            printf 'Bin archive: %s\n' "$ARCHIVE_NAME"
+            printf '\n'
+            printf 'IMPORTANT - Kernel ABI:\n'
+            printf '  The kmod-wireguard APK in this release must match the kernel ABI\n'
+            printf '  of the target device. This build produces kmods and a firmware\n'
+            printf '  image from the same kernel config, so they are self-consistent.\n'
+            printf "  If your device is running a different firmware (for example a\n"
+            printf "  custom Dave's Guitar build), the kmod will NOT install.\n"
+            printf '  Flash the firmware from bin/targets/x86/64/ in the tar.zst archive,\n'
+            printf "  or obtain a kmod-wireguard built with your device's exact kernel.\n"
+          } > BUILD_INFO.txt
 
           echo "========== BUILD INFO =========="
           cat BUILD_INFO.txt
