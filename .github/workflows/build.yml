@@ -1,4 +1,3 @@
-
 name: Build NetBird for ImmortalWrt x86-64
 
 on:
@@ -572,6 +571,26 @@ jobs:
             .config || true
 
       # =====================================================
+      # 13.5 编译前快照 apk 列表
+      # =====================================================
+
+      - name: Snapshot apk list before build
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          mkdir -p bin/packages
+
+          find bin/packages -type f -name '*.apk' 2>/dev/null | sort \
+            > "$RUNNER_TEMP/apk-before.txt" || true
+
+          echo "========== APK LIST BEFORE BUILD =========="
+          wc -l "$RUNNER_TEMP/apk-before.txt"
+          cat "$RUNNER_TEMP/apk-before.txt" || true
+
+      # =====================================================
       # 14. 准备 NetBird
       # =====================================================
 
@@ -623,7 +642,7 @@ jobs:
             V=s
 
       # =====================================================
-      # 17. 收集编译产物
+      # 17. 收集编译产物（含全部依赖）
       # =====================================================
 
       - name: Collect build packages
@@ -642,20 +661,27 @@ jobs:
             exit 1
           fi
 
-          echo "========== SEARCH PACKAGES =========="
+          # 重新生成编译后的 apk 列表
+          find bin/packages -type f -name '*.apk' 2>/dev/null | sort \
+            > "$RUNNER_TEMP/apk-after.txt"
 
-          find bin/packages \
-            -type f \
-            \( \
-              -name 'netbird*.ipk' -o \
-              -name 'netbird*.apk' -o \
-              -name 'luci-app-netbird*.ipk' -o \
-              -name 'luci-app-netbird*.apk' -o \
-              -name 'luci-i18n-netbird-zh-cn*.ipk' -o \
-              -name 'luci-i18n-netbird-zh-cn*.apk' \
-            \) \
-            -print \
-            -exec cp -v {} "$DIST_DIR/" \;
+          if [ -f "$RUNNER_TEMP/apk-before.txt" ]; then
+            comm -13 "$RUNNER_TEMP/apk-before.txt" "$RUNNER_TEMP/apk-after.txt" \
+              > "$RUNNER_TEMP/apk-new.txt" || true
+          else
+            cp "$RUNNER_TEMP/apk-after.txt" "$RUNNER_TEMP/apk-new.txt"
+          fi
+
+          echo "========== NEWLY BUILT APKS =========="
+
+          cat "$RUNNER_TEMP/apk-new.txt"
+
+          echo "========== COPYING NEW APKS TO DIST =========="
+
+          while IFS= read -r pkg; do
+            [ -z "$pkg" ] && continue
+            cp -v "$pkg" "$DIST_DIR/"
+          done < "$RUNNER_TEMP/apk-new.txt"
 
           echo "========== OUTPUT FILES =========="
 
@@ -666,20 +692,19 @@ jobs:
           find "$DIST_DIR" \
             -maxdepth 1 \
             -type f \
-            -name 'netbird*' | grep -q .
+            -name 'netbird*.apk' | grep -q .
 
           echo "========== VERIFY LUCI =========="
 
           find "$DIST_DIR" \
             -maxdepth 1 \
             -type f \
-            -name 'luci-app-netbird*' | grep -q .
+            -name 'luci-app-netbird*.apk' | grep -q .
 
-          echo "========== VERIFY PACKAGE FORMAT =========="
+          echo "========== PACKAGE COUNT =========="
 
           PACKAGE_COUNT="$(
-            find "$DIST_DIR" -maxdepth 1 -type f \
-              \( -name '*.ipk' -o -name '*.apk' \) | wc -l
+            find "$DIST_DIR" -maxdepth 1 -type f -name '*.apk' | wc -l
           )"
 
           if [ "$PACKAGE_COUNT" -lt 2 ]; then
@@ -690,6 +715,44 @@ jobs:
           echo "Package count: $PACKAGE_COUNT"
 
           echo "Package collection succeeded."
+
+      # =====================================================
+      # 17.5 打包整个 bin 目录
+      # =====================================================
+
+      - name: Archive entire bin directory
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd "$SDK_DIR"
+
+          DIST_DIR="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST_DIR"
+
+          ARCHIVE_NAME="immortalwrt-x86-64-bin-${GITHUB_RUN_NUMBER}.tar.zst"
+          ARCHIVE_PATH="$DIST_DIR/$ARCHIVE_NAME"
+
+          echo "========== BIN DIRECTORY SIZE =========="
+          du -sh bin/
+
+          echo "========== ARCHIVING =========="
+          tar \
+            --zstd \
+            -cf "$ARCHIVE_PATH" \
+            bin/
+
+          test -s "$ARCHIVE_PATH"
+
+          echo "========== VERIFY ARCHIVE =========="
+          zstd -t "$ARCHIVE_PATH"
+          tar --zstd -tf "$ARCHIVE_PATH" | head -50
+          echo "Total entries: $(tar --zstd -tf "$ARCHIVE_PATH" | wc -l)"
+
+          echo "========== ARCHIVE =========="
+          ls -lh "$ARCHIVE_PATH"
+
+          echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
       # =====================================================
       # 18. 生成构建信息和 SHA256
@@ -713,12 +776,14 @@ jobs:
           CPU threads: $(nproc)
           Build jobs: $BUILD_JOBS
           Memory available (KB): $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+          Bin archive: $ARCHIVE_NAME
           EOF
 
           cd dist
 
-          sha256sum *.ipk *.apk BUILD_INFO.txt 2>/dev/null \
-            > SHA256SUMS || true
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS
 
           if [ ! -s SHA256SUMS ]; then
             echo "ERROR: SHA256SUMS generation failed"
@@ -770,12 +835,18 @@ jobs:
             - Runner: ubuntu-24.04
             - Build jobs: ${{ env.BUILD_JOBS }}
             - Source commit: ${{ github.sha }}
+            - Bin archive: ${{ env.ARCHIVE_NAME }}
 
             ### Included packages
 
             - NetBird
             - LuCI NetBird
             - Chinese translation package (if provided by the source)
+            - All newly-built runtime dependencies (kmod-wireguard, rpcd, luci-base, etc.)
+
+            ### Full SDK bin archive
+
+            The entire SDK `bin/` directory (all packages and targets built in this run) is included as `${{ env.ARCHIVE_NAME }}`. Extract it with `tar --zstd -xf` and install offline with `apk --allow-untrusted add`.
 
             ### Verification
 
