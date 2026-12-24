@@ -1,0 +1,80 @@
+name: NetBird PKG_HASH Calculator
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "NetBird version (e.g. 0.85.2)"
+        required: true
+        default: "0.85.2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  calculate:
+    name: Calculate PKG_HASH
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download source archive
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version: $VERSION"
+            exit 1
+          fi
+
+          URL="https://codeload.github.com/netbirdio/netbird/tar.gz/v${VERSION}"
+
+          echo "Downloading: $URL"
+
+          curl -fL --retry 5 --retry-delay 3 \
+            "$URL" -o netbird.tar.gz
+
+          test -s netbird.tar.gz
+
+          echo "Download successful."
+          ls -lh netbird.tar.gz
+
+      - name: Calculate SHA-256
+        id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SHA256=$(sha256sum netbird.tar.gz | awk '{print $1}')
+
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+          echo "========== PKG_HASH =========="
+          echo "PKG_HASH:=$SHA256"
+
+          {
+            echo "# NetBird PKG_HASH"
+            echo
+            echo "- Version: ${{ inputs.version }}"
+            echo "- SHA256: \`$SHA256\`"
+            echo
+            echo '```makefile'
+            echo "PKG_VERSION:=${{ inputs.version }}"
+            echo "PKG_HASH:=$SHA256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "PKG_VERSION:=${{ inputs.version }}"
+            echo "PKG_HASH:=$SHA256"
+          } > PKG_HASH.txt
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: netbird-${{ inputs.version }}-PKG_HASH
+          path: PKG_HASH.txt
+          retention-days: 30
