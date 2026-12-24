@@ -1,3 +1,4 @@
+
 name: Build NetBird for ImmortalWrt x86-64
 
 on:
@@ -37,11 +38,105 @@ jobs:
       # =====================================================
 
       - name: Checkout build repository
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
 
       # =====================================================
-      # 2. 安装编译依赖
+      # 2. 检查服务器性能
+      # =====================================================
+
+      - name: Check runner hardware
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          echo "========== RUNNER HARDWARE =========="
+
+          echo "CPU sockets:"
+          awk -F: '/^physical id[[:space:]]*:/ {
+            gsub(/^[ \t]+/, "", $2)
+            print $2
+          }' /proc/cpuinfo | sort -u | wc -l
+
+          echo "CPU model:"
+          grep -m1 'model name' /proc/cpuinfo || true
+
+          echo "Logical CPUs:"
+          nproc
+
+          echo
+          echo "========== MEMORY =========="
+
+          free -h
+
+          echo
+          echo "========== DISK =========="
+
+          df -hT
+
+          echo
+          echo "========== OPERATING SYSTEM =========="
+
+          cat /etc/os-release
+
+          echo
+          echo "========== KERNEL =========="
+
+          uname -smr
+
+      # =====================================================
+      # 3. 自动检测编译线程
+      # =====================================================
+
+      - name: Detect optimal build jobs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          CPU_JOBS="$(nproc)"
+
+          MEM_AVAILABLE_KB="$(
+            awk '/^MemAvailable:/ {print $2}' /proc/meminfo
+          )"
+
+          if [ -z "$MEM_AVAILABLE_KB" ] || \
+             [ "$MEM_AVAILABLE_KB" -le 0 ]; then
+            echo "ERROR: Cannot detect available memory"
+            exit 1
+          fi
+
+          # 每个编译任务预留约 2 GiB 内存。
+          MEM_JOBS=$(( MEM_AVAILABLE_KB / 1024 / 2048 ))
+
+          if [ "$MEM_JOBS" -lt 1 ]; then
+            MEM_JOBS=1
+          fi
+
+          BUILD_JOBS="$CPU_JOBS"
+
+          if [ "$MEM_JOBS" -lt "$BUILD_JOBS" ]; then
+            BUILD_JOBS="$MEM_JOBS"
+          fi
+
+          if [ "$BUILD_JOBS" -lt 1 ]; then
+            BUILD_JOBS=1
+          fi
+
+          echo "CPU_JOBS=$CPU_JOBS"
+          echo "MEM_AVAILABLE_KB=$MEM_AVAILABLE_KB"
+          echo "MEM_JOBS=$MEM_JOBS"
+          echo "BUILD_JOBS=$BUILD_JOBS"
+
+          echo "BUILD_JOBS=$BUILD_JOBS" >> "$GITHUB_ENV"
+
+          echo "========== BUILD PARALLELISM =========="
+          echo "CPU threads: $CPU_JOBS"
+          echo "Memory-limited jobs: $MEM_JOBS"
+          echo "Selected build jobs: $BUILD_JOBS"
+
+      # =====================================================
+      # 4. 安装编译依赖
       # =====================================================
 
       - name: Install build dependencies
@@ -83,9 +178,8 @@ jobs:
           git --version
           zstd --version
 
-
       # =====================================================
-      # 3. 检查 NetBird 源码
+      # 5. 检查 NetBird 源码
       # =====================================================
 
       - name: Verify NetBird source
@@ -143,9 +237,8 @@ jobs:
           find "$NETBIRD_SOURCE" \
             -maxdepth 3 -type f -print | sort
 
-
       # =====================================================
-      # 4. 下载 SDK
+      # 6. 下载 SDK
       # =====================================================
 
       - name: Download ImmortalWrt SDK
@@ -167,8 +260,6 @@ jobs:
 
           test -s "$RUNNER_TEMP/sdk.tar.zst"
 
-          echo "========== SDK FILE =========="
-
           ls -lh "$RUNNER_TEMP/sdk.tar.zst"
 
           echo "========== VERIFY ARCHIVE =========="
@@ -177,9 +268,8 @@ jobs:
 
           echo "SDK archive verification succeeded."
 
-
       # =====================================================
-      # 5. 解压 SDK
+      # 7. 解压 SDK
       # =====================================================
 
       - name: Extract SDK
@@ -219,14 +309,12 @@ jobs:
           )
 
           if [ -z "$SDK_DIR" ]; then
-
             echo "ERROR: SDK root not found"
 
             find "$SDK_EXTRACT_DIR" \
               -maxdepth 5 -print | head -200
 
             exit 1
-
           fi
 
           echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
@@ -241,9 +329,8 @@ jobs:
 
           echo "SDK extraction succeeded."
 
-
       # =====================================================
-      # 6. 验证 SDK
+      # 8. 验证 SDK
       # =====================================================
 
       - name: Verify SDK environment
@@ -262,8 +349,6 @@ jobs:
 
           cd "$SDK_DIR"
 
-          echo "========== SDK DIRECTORY =========="
-
           pwd
 
           echo "========== SDK CONFIG =========="
@@ -280,9 +365,8 @@ jobs:
 
           echo "SDK verification succeeded."
 
-
       # =====================================================
-      # 7. 更新并安装 SDK feeds
+      # 9. 更新并安装 SDK feeds
       # =====================================================
 
       - name: Update and install feeds
@@ -316,9 +400,8 @@ jobs:
             fi
           done
 
-
       # =====================================================
-      # 8. 导入 NetBird
+      # 10. 导入 NetBird
       # =====================================================
 
       - name: Import NetBird package
@@ -337,14 +420,7 @@ jobs:
           test -f "$NETBIRD_SOURCE/Makefile"
           test -f "$NETBIRD_SOURCE/files/netbird.init"
 
-          echo "========== TARGET DIRECTORY =========="
-
-          echo "$NETBIRD_TARGET"
-
           echo "========== REPLACE FEED PACKAGE =========="
-
-          # SDK 的 packages feed 可能已经包含旧版 netbird。
-          # 用仓库中的版本替换该目录，避免同名包重复定义。
 
           rm -rf "$NETBIRD_TARGET"
 
@@ -391,9 +467,8 @@ jobs:
 
           echo "NetBird import succeeded."
 
-
       # =====================================================
-      # 9. 下载 LuCI 源码
+      # 11. 下载 LuCI 源码
       # =====================================================
 
       - name: Download LuCI application
@@ -418,7 +493,6 @@ jobs:
 
           echo "$LUCI_COMMIT"
 
-          # 根据实际仓库结构，软件包位于此目录。
           LUCI_SOURCE="$LUCI_REPOSITORY/luci-app-netbird"
 
           echo "========== LUCI SOURCE =========="
@@ -448,9 +522,8 @@ jobs:
 
           echo "LuCI import succeeded."
 
-
       # =====================================================
-      # 10. 验证 LuCI 软件包
+      # 12. 验证 LuCI 软件包
       # =====================================================
 
       - name: Verify LuCI package
@@ -479,9 +552,8 @@ jobs:
 
           echo "LuCI package verification succeeded."
 
-
       # =====================================================
-      # 11. 配置 SDK
+      # 13. 配置 SDK
       # =====================================================
 
       - name: Prepare SDK configuration
@@ -499,9 +571,8 @@ jobs:
             'CONFIG_TARGET_x86=y|CONFIG_TARGET_x86_64=y|CONFIG_USE_APK' \
             .config || true
 
-
       # =====================================================
-      # 12. 准备 NetBird
+      # 14. 准备 NetBird
       # =====================================================
 
       - name: Prepare NetBird package
@@ -511,11 +582,12 @@ jobs:
 
           cd "$SDK_DIR"
 
-          make package/feeds/packages/netbird/prepare V=s
-
+          make -j"$BUILD_JOBS" \
+            package/feeds/packages/netbird/prepare \
+            V=s
 
       # =====================================================
-      # 13. 编译 NetBird
+      # 15. 多线程编译 NetBird
       # =====================================================
 
       - name: Compile NetBird
@@ -525,13 +597,15 @@ jobs:
 
           cd "$SDK_DIR"
 
-          make -j2 \
+          echo "========== NETBIRD BUILD =========="
+          echo "Parallel jobs: $BUILD_JOBS"
+
+          make -j"$BUILD_JOBS" \
             package/feeds/packages/netbird/compile \
             V=s
 
-
       # =====================================================
-      # 14. 编译 LuCI
+      # 16. 多线程编译 LuCI
       # =====================================================
 
       - name: Compile LuCI
@@ -541,13 +615,15 @@ jobs:
 
           cd "$SDK_DIR"
 
-          make -j2 \
+          echo "========== LUCI BUILD =========="
+          echo "Parallel jobs: $BUILD_JOBS"
+
+          make -j"$BUILD_JOBS" \
             package/luci-app-netbird/compile \
             V=s
 
-
       # =====================================================
-      # 15. 收集编译产物
+      # 17. 收集编译产物
       # =====================================================
 
       - name: Collect build packages
@@ -557,7 +633,9 @@ jobs:
 
           cd "$SDK_DIR"
 
-          mkdir -p "$GITHUB_WORKSPACE/dist"
+          DIST_DIR="$GITHUB_WORKSPACE/dist"
+
+          mkdir -p "$DIST_DIR"
 
           if [ ! -d bin/packages ]; then
             echo "ERROR: bin/packages does not exist"
@@ -577,31 +655,44 @@ jobs:
               -name 'luci-i18n-netbird-zh-cn*.apk' \
             \) \
             -print \
-            -exec cp -v {} "$GITHUB_WORKSPACE/dist/" \;
+            -exec cp -v {} "$DIST_DIR/" \;
 
           echo "========== OUTPUT FILES =========="
 
-          ls -lah "$GITHUB_WORKSPACE/dist"
+          ls -lah "$DIST_DIR"
 
           echo "========== VERIFY NETBIRD =========="
 
-          find "$GITHUB_WORKSPACE/dist" \
+          find "$DIST_DIR" \
             -maxdepth 1 \
             -type f \
             -name 'netbird*' | grep -q .
 
           echo "========== VERIFY LUCI =========="
 
-          find "$GITHUB_WORKSPACE/dist" \
+          find "$DIST_DIR" \
             -maxdepth 1 \
             -type f \
             -name 'luci-app-netbird*' | grep -q .
 
+          echo "========== VERIFY PACKAGE FORMAT =========="
+
+          PACKAGE_COUNT="$(
+            find "$DIST_DIR" -maxdepth 1 -type f \
+              \( -name '*.ipk' -o -name '*.apk' \) | wc -l
+          )"
+
+          if [ "$PACKAGE_COUNT" -lt 2 ]; then
+            echo "ERROR: Expected at least two packages"
+            exit 1
+          fi
+
+          echo "Package count: $PACKAGE_COUNT"
+
           echo "Package collection succeeded."
 
-
       # =====================================================
-      # 16. 生成构建信息和 SHA256
+      # 18. 生成构建信息和 SHA256
       # =====================================================
 
       - name: Generate build information
@@ -619,11 +710,20 @@ jobs:
           Build date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
           Build commit: $GITHUB_SHA
           Runner: ubuntu-24.04
+          CPU threads: $(nproc)
+          Build jobs: $BUILD_JOBS
+          Memory available (KB): $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
           EOF
 
           cd dist
 
-          sha256sum * > SHA256SUMS
+          sha256sum *.ipk *.apk BUILD_INFO.txt 2>/dev/null \
+            > SHA256SUMS || true
+
+          if [ ! -s SHA256SUMS ]; then
+            echo "ERROR: SHA256SUMS generation failed"
+            exit 1
+          fi
 
           echo "========== BUILD INFO =========="
 
@@ -633,9 +733,8 @@ jobs:
 
           cat SHA256SUMS
 
-
       # =====================================================
-      # 17. 上传 Actions 产物
+      # 19. 上传 Actions 产物
       # =====================================================
 
       - name: Upload build artifacts
@@ -646,14 +745,48 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-
       # =====================================================
-      # 18. 发布 GitHub Release
+      # 20. 自动发布 GitHub Release
       # =====================================================
 
       - name: Publish GitHub Release
-        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'release' && github.event.release.tag_name || format('netbird-{0}-build-{1}', env.NETBIRD_VERSION, github.run_number) }}
+          name: NetBird ${{ env.NETBIRD_VERSION }} - ImmortalWrt x86-64 Build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
-          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
+          body: |
+            ## NetBird for ImmortalWrt x86-64
+
+            ### Build information
+
+            - NetBird version: ${{ env.NETBIRD_VERSION }}
+            - Target: x86-64
+            - SDK: ImmortalWrt
+            - Runner: ubuntu-24.04
+            - Build jobs: ${{ env.BUILD_JOBS }}
+            - Source commit: ${{ github.sha }}
+
+            ### Included packages
+
+            - NetBird
+            - LuCI NetBird
+            - Chinese translation package (if provided by the source)
+
+            ### Verification
+
+            SHA256 checksums are included in `SHA256SUMS`.
+
+            Build information is included in `BUILD_INFO.txt`.
+
+            ### Build source
+
+            https://github.com/${{ github.repository }}
+
+            ### LuCI source
+
+            https://github.com/looong-cat/luci-app-netbird
