@@ -32,7 +32,7 @@ jobs:
 
     steps:
       # =====================================================
-      # 1. 获取构建仓库（workflow 和 feeds/packages/net/NetBird）
+      # 1. 获取构建仓库
       # =====================================================
 
       - name: Checkout build repository
@@ -163,7 +163,7 @@ jobs:
           test -f feeds/luci/luci.mk
 
       # =====================================================
-      # 8. 导入 NetBird（替换 packages feed 中的版本）
+      # 8. 导入 NetBird
       # =====================================================
 
       - name: Import NetBird package
@@ -210,7 +210,7 @@ jobs:
           echo "LuCI import succeeded."
 
       # =====================================================
-      # 10. 配置 .config（启用目标、kmod-wireguard、netbird、luci）
+      # 10. 配置 .config
       # =====================================================
 
       - name: Prepare build configuration
@@ -218,6 +218,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           cd "$SRC_DIR"
+
           cat > .config << 'EOF'
 CONFIG_TARGET_x86=y
 CONFIG_TARGET_x86_64=y
@@ -226,6 +227,10 @@ CONFIG_PACKAGE_kmod-wireguard=y
 CONFIG_PACKAGE_netbird=y
 CONFIG_PACKAGE_luci-app-netbird=y
 EOF
+
+          # 清除 YAML 缩进可能带入的前导空格
+          sed -i 's/^[[:space:]]*//' .config
+
           make defconfig
 
           echo "========== FINAL CONFIGURATION =========="
@@ -239,7 +244,7 @@ EOF
           echo "Configuration verified."
 
       # =====================================================
-      # 11. 完整编译（产出固件 + 所有 apk）
+      # 11. 完整编译
       # =====================================================
 
       - name: Compile ImmortalWrt with NetBird
@@ -253,10 +258,8 @@ EOF
           echo "Parallel jobs: $BUILD_JOBS"
           echo "Log file: $LOG"
 
-          # 预下载（失败不中断，编译时还会再试）
           make -j"$BUILD_JOBS" download > /dev/null 2>&1 || true
 
-          # 完整编译
           if ! make -j"$BUILD_JOBS" > "$LOG" 2>&1; then
             echo "========== BUILD FAILED =========="
             echo "--- Last 300 lines ---"
@@ -298,7 +301,6 @@ EOF
           echo "========== FIRMWARE IMAGES =========="
           find bin/targets/x86/64 -maxdepth 1 -type f -print 2>/dev/null || true
 
-          # 关键包必须存在
           find bin/packages -name 'netbird*.apk' | grep -q .
           find bin/packages -name 'luci-app-netbird*.apk' | grep -q .
           find bin/packages -name 'kmod-wireguard*.apk' | grep -q .
@@ -306,7 +308,7 @@ EOF
           echo "All key artifacts verified."
 
       # =====================================================
-      # 13. 收集关键 apk 到 dist（先于 tar 打包）
+      # 13. 收集关键 apk 到 dist
       # =====================================================
 
       - name: Collect key packages
@@ -357,7 +359,6 @@ EOF
           echo "========== VERIFY ARCHIVE =========="
           zstd -t "$ARCHIVE_PATH"
 
-          # 避免 SIGPIPE：先完整列表到文件，再 head
           tar --zstd -tf "$ARCHIVE_PATH" > "$RUNNER_TEMP/archive-list.txt"
           echo "Total entries: $(wc -l < "$RUNNER_TEMP/archive-list.txt")"
           head -50 "$RUNNER_TEMP/archive-list.txt"
@@ -399,10 +400,12 @@ IMPORTANT - Kernel ABI:
   of the target device. This build produces kmods and a firmware
   image from the same kernel config, so they are self-consistent.
   If your device is running a different firmware (for example a
-  custom "Dave's Guitar" build), the kmod will NOT install.
+  custom Dave's Guitar build), the kmod will NOT install.
   Flash the firmware from bin/targets/x86/64/ in the tar.zst archive,
   or obtain a kmod-wireguard built with your device's exact kernel.
 EOF
+
+          sed -i 's/^[[:space:]]*//' BUILD_INFO.txt
 
           echo "========== BUILD INFO =========="
           cat BUILD_INFO.txt
@@ -448,13 +451,13 @@ EOF
           body: |
             ## NetBird for ImmortalWrt 25.12.2 x86-64
 
-            ### ⚠️ Important: Kernel ABI
+            ### Important: Kernel ABI
 
             `kmod-wireguard` and all other kernel modules must match the kernel ABI of the target device.
 
-            This build compiles a complete ImmortalWrt 25.12.2 x86-64 firmware from source with `kmod-wireguard`, `netbird`, and `luci-app-netbird` enabled. The firmware and the kmod APKs in this release are **self-consistent** (same kernel config, same vermagic).
+            This build compiles a complete ImmortalWrt 25.12.2 x86-64 firmware from source with `kmod-wireguard`, `netbird`, and `luci-app-netbird` enabled. The firmware and the kmod APKs in this release are self-consistent (same kernel config, same vermagic).
 
-            **If your device is running a custom firmware (e.g. "Dave's Guitar" build), the kmod-wireguard APK here will NOT install.** In that case:
+            If your device is running a custom firmware (e.g. Dave's Guitar build), the kmod-wireguard APK here will NOT install. In that case:
             1. Flash the firmware from `bin/targets/x86/64/` inside the tar.zst archive (recommended), or
             2. Obtain a `kmod-wireguard` built with your device's exact kernel config.
 
@@ -481,9 +484,7 @@ EOF
 
             ```sh
             tar --zstd -xf ${{ env.ARCHIVE_NAME }}
-            # firmware
             ls bin/targets/x86/64/
-            # all packages
             ls bin/packages/x86_64/
             ```
 
