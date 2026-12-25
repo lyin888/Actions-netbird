@@ -31,33 +31,20 @@ jobs:
     timeout-minutes: 480
 
     steps:
-      # =====================================================
-      # 1. 获取构建仓库
-      # =====================================================
-
       - name: Checkout build repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
-      # =====================================================
-      # 2. 检查 runner
-      # =====================================================
-
       - name: Check runner hardware
         shell: bash
         run: |
           set -Eeuo pipefail
-          echo "========== RUNNER HARDWARE =========="
           nproc
           free -h
           df -hT
           cat /etc/os-release
           uname -smr
-
-      # =====================================================
-      # 3. 自动检测编译线程
-      # =====================================================
 
       - name: Detect optimal build jobs
         shell: bash
@@ -79,10 +66,6 @@ jobs:
           echo "MEM_JOBS=$MEM_JOBS"
           echo "BUILD_JOBS=$BUILD_JOBS"
 
-      # =====================================================
-      # 4. 安装 host 编译依赖
-      # =====================================================
-
       - name: Install host build dependencies
         shell: bash
         run: |
@@ -98,10 +81,6 @@ jobs:
           python3 --version
           git --version
           zstd --version
-
-      # =====================================================
-      # 5. 验证 NetBird 源码
-      # =====================================================
 
       - name: Verify NetBird source
         shell: bash
@@ -119,7 +98,6 @@ jobs:
             exit 1
           fi
           echo "NETBIRD_VERSION=$NETBIRD_VERSION" >> "$GITHUB_ENV"
-          echo "NETBIRD_VERSION=$NETBIRD_VERSION"
 
           PKG_HASH="$(awk -F':=' '/^PKG_HASH:=/ {print $2; exit}' "$NETBIRD_SOURCE/Makefile")"
           if [[ ! "$PKG_HASH" =~ ^[a-fA-F0-9]{64}$ ]]; then
@@ -127,10 +105,6 @@ jobs:
             exit 1
           fi
           echo "PKG_HASH=$PKG_HASH"
-
-      # =====================================================
-      # 6. 克隆 ImmortalWrt 25.12.2 完整源码
-      # =====================================================
 
       - name: Clone ImmortalWrt source
         shell: bash
@@ -146,11 +120,6 @@ jobs:
           cd "$SRC_DIR"
           git rev-parse HEAD
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
-          echo "SRC_DIR=$SRC_DIR"
-
-      # =====================================================
-      # 7. 更新并安装 feeds
-      # =====================================================
 
       - name: Update and install feeds
         shell: bash
@@ -161,10 +130,6 @@ jobs:
           ./scripts/feeds install -a
           test -f feeds/packages/lang/golang/golang-package.mk
           test -f feeds/luci/luci.mk
-
-      # =====================================================
-      # 8. 导入 NetBird
-      # =====================================================
 
       - name: Import NetBird package
         shell: bash
@@ -182,11 +147,6 @@ jobs:
           ./scripts/feeds update -i packages
           ./scripts/feeds install -p packages netbird
           test -e package/feeds/packages/netbird/Makefile
-          readlink -f package/feeds/packages/netbird
-
-      # =====================================================
-      # 9. 导入 luci-app-netbird
-      # =====================================================
 
       - name: Import LuCI application
         shell: bash
@@ -197,7 +157,6 @@ jobs:
           git clone --depth=1 "$LUCI_REPO" "$LUCI_REPO_DIR"
           LUCI_COMMIT="$(git -C "$LUCI_REPO_DIR" rev-parse HEAD)"
           echo "LUCI_COMMIT=$LUCI_COMMIT" >> "$GITHUB_ENV"
-          echo "LUCI_COMMIT=$LUCI_COMMIT"
 
           LUCI_SOURCE="$LUCI_REPO_DIR/luci-app-netbird"
           test -f "$LUCI_SOURCE/Makefile"
@@ -207,11 +166,6 @@ jobs:
           mkdir -p "$SRC_DIR/package/luci-app-netbird"
           cp -a "$LUCI_SOURCE/." "$SRC_DIR/package/luci-app-netbird/"
           test -f "$SRC_DIR/package/luci-app-netbird/Makefile"
-          echo "LuCI import succeeded."
-
-      # =====================================================
-      # 10. 配置 .config（不用 heredoc，改用 printf）
-      # =====================================================
 
       - name: Prepare build configuration
         shell: bash
@@ -234,18 +188,13 @@ jobs:
 
           make defconfig
 
-          echo "========== FINAL CONFIGURATION =========="
-          grep -E \
-            'CONFIG_TARGET_x86|CONFIG_PACKAGE_kmod-wireguard|CONFIG_PACKAGE_netbird|CONFIG_PACKAGE_luci-app-netbird' \
-            .config || true
-
           grep -q 'CONFIG_PACKAGE_kmod-wireguard=y' .config
           grep -q 'CONFIG_PACKAGE_netbird=y' .config
           grep -q 'CONFIG_PACKAGE_luci-app-netbird=y' .config
           echo "Configuration verified."
 
       # =====================================================
-      # 11. 完整编译
+      # 11. 完整编译（失败时用 -j1 V=sc 重跑抓错误）
       # =====================================================
 
       - name: Compile ImmortalWrt with NetBird
@@ -255,26 +204,37 @@ jobs:
           cd "$SRC_DIR"
           LOG="$RUNNER_TEMP/build.log"
 
-          echo "========== BUILD START =========="
+          echo "========== BUILD START (parallel) =========="
           echo "Parallel jobs: $BUILD_JOBS"
-          echo "Log file: $LOG"
 
           make -j"$BUILD_JOBS" download > /dev/null 2>&1 || true
 
-          if ! make -j"$BUILD_JOBS" > "$LOG" 2>&1; then
-            echo "========== BUILD FAILED =========="
-            echo "--- Last 300 lines ---"
-            tail -300 "$LOG"
-            exit 1
+          if make -j"$BUILD_JOBS" > "$LOG" 2>&1; then
+            echo "========== BUILD SUCCEEDED =========="
+            tail -100 "$LOG"
+            exit 0
           fi
 
-          echo "========== BUILD SUCCEEDED =========="
-          echo "--- Last 100 lines ---"
-          tail -100 "$LOG"
+          echo "========== PARALLEL BUILD FAILED =========="
+          echo "--- Last 200 lines of parallel log ---"
+          tail -200 "$LOG"
 
-      # =====================================================
-      # 12. 验证关键产物
-      # =====================================================
+          echo "========== RETRYING WITH -j1 V=sc TO CAPTURE ROOT CAUSE =========="
+          DEBUG_LOG="$RUNNER_TEMP/build-debug.log"
+
+          if make -j1 V=sc > "$DEBUG_LOG" 2>&1; then
+            echo "========== SERIAL REBUILD SUCCEEDED (parallel failure was transient) =========="
+            exit 0
+          fi
+
+          echo "========== ROOT CAUSE (last 250 lines of -j1 V=sc) =========="
+          tail -250 "$DEBUG_LOG"
+
+          echo "========== ERROR LINES FROM DEBUG LOG =========="
+          grep -n -E 'ERROR:|Error [0-9]|failed to build|undefined reference|No such file' \
+            "$DEBUG_LOG" | tail -50 || true
+
+          exit 1
 
       - name: Verify key artifacts
         shell: bash
@@ -299,18 +259,10 @@ jobs:
             -name 'kmod-udptunnel6*.apk' \
             \) -print
 
-          echo "========== FIRMWARE IMAGES =========="
-          find bin/targets/x86/64 -maxdepth 1 -type f -print 2>/dev/null || true
-
           find bin/packages -name 'netbird*.apk' | grep -q .
           find bin/packages -name 'luci-app-netbird*.apk' | grep -q .
           find bin/packages -name 'kmod-wireguard*.apk' | grep -q .
-
           echo "All key artifacts verified."
-
-      # =====================================================
-      # 13. 收集关键 apk 到 dist
-      # =====================================================
 
       - name: Collect key packages
         shell: bash
@@ -332,12 +284,7 @@ jobs:
             find bin/packages -name "$pattern" -exec cp -v {} "$DIST_DIR/" \; || true
           done
 
-          echo "========== DIST =========="
           ls -lah "$DIST_DIR"
-
-      # =====================================================
-      # 14. 打包整个 bin 目录
-      # =====================================================
 
       - name: Archive entire bin directory
         shell: bash
@@ -350,30 +297,18 @@ jobs:
           ARCHIVE_NAME="immortalwrt-25.12.2-x86-64-bin-${GITHUB_RUN_NUMBER}.tar.zst"
           ARCHIVE_PATH="$DIST_DIR/$ARCHIVE_NAME"
 
-          echo "========== BIN SIZE =========="
           du -sh bin/
-
-          echo "========== ARCHIVING =========="
           tar --zstd -cf "$ARCHIVE_PATH" bin/
           test -s "$ARCHIVE_PATH"
-
-          echo "========== VERIFY ARCHIVE =========="
           zstd -t "$ARCHIVE_PATH"
 
           tar --zstd -tf "$ARCHIVE_PATH" > "$RUNNER_TEMP/archive-list.txt"
           echo "Total entries: $(wc -l < "$RUNNER_TEMP/archive-list.txt")"
-          head -50 "$RUNNER_TEMP/archive-list.txt"
-
-          echo "========== VERIFY KEY APKS IN ARCHIVE =========="
           grep -E '(netbird|kmod-wireguard|luci-app-netbird)' \
             "$RUNNER_TEMP/archive-list.txt" | head -50 || true
 
           ls -lh "$ARCHIVE_PATH"
           echo "ARCHIVE_NAME=$ARCHIVE_NAME" >> "$GITHUB_ENV"
-
-      # =====================================================
-      # 15. BUILD_INFO + SHA256SUMS（不用 heredoc，改用 printf）
-      # =====================================================
 
       - name: Generate build information
         shell: bash
@@ -406,24 +341,14 @@ jobs:
             printf "  or obtain a kmod-wireguard built with your device's exact kernel.\n"
           } > BUILD_INFO.txt
 
-          echo "========== BUILD INFO =========="
           cat BUILD_INFO.txt
 
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -print0 \
             | sort -z \
             | xargs -0 sha256sum > SHA256SUMS
 
-          if [ ! -s SHA256SUMS ]; then
-            echo "ERROR: SHA256SUMS generation failed"
-            exit 1
-          fi
-
-          echo "========== SHA256SUMS =========="
+          test -s SHA256SUMS
           cat SHA256SUMS
-
-      # =====================================================
-      # 16. 上传 artifact
-      # =====================================================
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -432,10 +357,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 30
-
-      # =====================================================
-      # 17. 发布 GitHub Release
-      # =====================================================
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -485,19 +406,6 @@ jobs:
             tar --zstd -xf ${{ env.ARCHIVE_NAME }}
             ls bin/targets/x86/64/
             ls bin/packages/x86_64/
-            ```
-
-            Or install the key packages directly:
-
-            ```sh
-            apk add --allow-untrusted \
-              netbird-*.apk \
-              luci-app-netbird-*.apk \
-              kmod-wireguard-*.apk \
-              kmod-crypto-lib-chacha20poly1305-*.apk \
-              kmod-crypto-lib-curve25519-*.apk \
-              kmod-udptunnel4-*.apk \
-              kmod-udptunnel6-*.apk
             ```
 
             ### Source
