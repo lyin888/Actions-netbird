@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SDK_URL: https://github.com/lyin888/Actions-x64/releases/download/2026.11.03-061400/immortalwrt-sdk-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  SDK_URL: https://github.com/lyin888/Actions-x64/releases/download/2027.01.01-183311/immortalwrt-sdk-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
 
 jobs:
   build:
